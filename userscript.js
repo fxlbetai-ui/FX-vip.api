@@ -21,10 +21,10 @@
   if (v8.includes("alfha.online") || v8.includes("ariyan.online") || v8.includes("rex55.com") || v8.includes("t.me")) {
     return;
   }
-  const vLSHttpsgetwayr3h0il3fo = "https://fx-api-z4ht.onrender.com";
-  const vLSHttpsgetwayr3h0il3fo2 = "https://fx-api-z4ht.onrender.com";
-  const vLSHttpsgetwayr3h0il3fo3 = "https://fx-api-z4ht.onrender.com/api/user/messages?uid=";
-  const vLSHttpsgetwayr3h0il3fo4 = "https://fx-api-z4ht.onrender.com/game.html";
+  const vLSHttpsgetwayr3h0il3fo = "https://fx-vip-api.onrender.com";
+  const vLSHttpsgetwayr3h0il3fo2 = "https://fx-vip-api.onrender.com";
+  const vLSHttpsgetwayr3h0il3fo3 = "https://fx-vip-api.onrender.com/api/user/messages?uid=";
+  const vLSHttpsgetwayr3h0il3fo4 = "https://fx-vip-api.onrender.com/game.html";
   const vLSff0033 = "#ff0033";
   const vLS = "সতর্কতা";
   const vLS2 = "আপনার একাউন্ট এ একটি সমস্যা হয়েছে অপেক্ষা করুন সমস্যার কারন আপনাকে জানানো হবে ধন্যবাদ";
@@ -74,7 +74,7 @@
     return v13;
   }
   // Central Render API. UID is shared across the host and embedded payment/game pages.
-  const RX_API_BASE = "https://fx-api-z4ht.onrender.com";
+  const RX_API_BASE = "https://fx-vip-api.onrender.com";
   const RX_TOKEN_KEY = "fx_user_token_v1";
   let rxUserToken = "";
   try { rxUserToken = localStorage.getItem(RX_TOKEN_KEY) || ""; } catch (_) {}
