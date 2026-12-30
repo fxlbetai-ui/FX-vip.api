@@ -307,70 +307,61 @@ app.post('/admin/users/:uid/balance', auth, async (req, res) => {
       return res.status(400).json({ ok: false, error: 'সঠিক Amount এবং Action দিন' });
     }
 
-    // Game HTML reads/writes appdata/users (array of user objects with id=UID).
-    // Admin panel reads users/{uid}. Keep both records synchronized atomically per node.
-    const appUsersRef = db.ref('appdata/users');
-    let gameBalance = null;
-    let gameUserFound = false;
-    let gameFailure = null;
-    const gameTx = await appUsersRef.transaction(raw => {
-      if (!raw) { gameFailure = 'game_users_missing'; return; }
-      const arr = Array.isArray(raw) ? raw.slice() : (typeof raw === 'object' ? Object.values(raw) : null);
-      if (!arr) { gameFailure = 'invalid_game_users'; return; }
-      const idx = arr.findIndex(u => u && String(u.id ?? u.uid ?? '') === uid);
-      if (idx < 0) { gameFailure = 'game_user_not_found'; return; }
-      const user = { ...arr[idx] };
+    // The supplied User JavaScript commits game bets/wins to users/{uid}.
+    // This is the authoritative live game wallet. Do not require appdata/users,
+    // because that node is not used by the supplied game's RTDB balance code.
+    let newBalance = null;
+    let failure = null;
+    const userRef = db.ref(`users/${uid}`);
+    const tx = await userRef.transaction(user => {
+      if (!user || typeof user !== 'object' || Array.isArray(user)) { failure = 'user_not_found'; return; }
       const old = Number(user.balance ?? 0);
-      if (!Number.isFinite(old) || old < 0) { gameFailure = 'invalid_game_balance'; return; }
+      if (!Number.isFinite(old) || old < 0) { failure = 'invalid_balance'; return; }
       const next = mode === 'add' ? old + amount : old - amount;
-      if (!Number.isFinite(next) || next < 0) { gameFailure = 'insufficient_balance'; return; }
-      user.balance = Number(next.toFixed(2));
-      user._mtime = Date.now();
-      arr[idx] = user;
-      gameBalance = user.balance;
-      gameUserFound = true;
-      gameFailure = null;
-      return arr;
+      if (!Number.isFinite(next) || next < 0) { failure = 'insufficient_balance'; return; }
+      newBalance = Number(next.toFixed(2));
+      failure = null;
+      return { ...user, balance: newBalance, lastAdjusted: Date.now(), lastSeen: Date.now() };
     }, undefined, false);
 
-    if (!gameTx.committed || !gameUserFound) {
-      const message = gameFailure === 'insufficient_balance' ? 'পর্যাপ্ত Balance নেই' :
-        gameFailure === 'game_user_not_found' ? `appdata/users-এ UID ${uid} পাওয়া যায়নি` :
-        'গেমের appdata/users রেকর্ড আপডেট হয়নি';
-      return res.status(gameFailure === 'insufficient_balance' ? 400 : 409).json({ ok: false, error: message, reason: gameFailure || 'game_transaction_not_committed' });
+    if (!tx.committed) {
+      const message = failure === 'user_not_found' ? 'Firebase users/' + uid + ' রেকর্ড পাওয়া যায়নি' :
+        failure === 'insufficient_balance' ? 'পর্যাপ্ত Balance নেই' :
+        'Firebase balance transaction সম্পন্ন হয়নি';
+      return res.status(failure === 'insufficient_balance' ? 400 : 409).json({ ok: false, error: message, reason: failure || 'transaction_not_committed' });
     }
 
-    // Keep the admin-panel record aligned with the game record.
-    let rootBalance = null;
-    let rootFailure = null;
-    const rootTx = await db.ref(`users/${uid}`).transaction(user => {
-      if (!user || typeof user !== 'object' || Array.isArray(user)) { rootFailure = 'root_user_missing'; return; }
-      const old = Number(user.balance ?? 0);
-      if (!Number.isFinite(old) || old < 0) { rootFailure = 'invalid_root_balance'; return; }
-      const next = mode === 'add' ? old + amount : old - amount;
-      if (!Number.isFinite(next) || next < 0) { rootFailure = 'insufficient_balance'; return; }
-      user.balance = Number(next.toFixed(2));
-      user.lastAdjusted = Date.now();
-      rootBalance = user.balance;
-      rootFailure = null;
-      return user;
-    }, undefined, false);
-
-    if (!rootTx.committed) {
-      // Roll back the game balance if admin-side root user record could not be committed.
-      await appUsersRef.transaction(raw => {
-        const arr = Array.isArray(raw) ? raw.slice() : (raw && typeof raw === 'object' ? Object.values(raw) : null);
-        if (!arr) return;
-        const idx = arr.findIndex(u => u && String(u.id ?? u.uid ?? '') === uid);
-        if (idx < 0) return;
-        const u = { ...arr[idx] };
-        u.balance = Number((gameBalance - (mode === 'add' ? amount : -amount)).toFixed(2));
-        u._mtime = Date.now(); arr[idx] = u; return arr;
+    // Optional compatibility mirror: update appdata/users only if this UID
+    // already exists there. Missing appdata/users must never block the real wallet.
+    let gameMirrorUpdated = false;
+    try {
+      const appUsersRef = db.ref('appdata/users');
+      const mirrorTx = await appUsersRef.transaction(raw => {
+        if (!raw) return;
+        if (Array.isArray(raw)) {
+          const arr = raw.slice();
+          const i = arr.findIndex(u => u && String(u.id ?? u.uid ?? u.pid ?? '') === uid);
+          if (i < 0) return;
+          arr[i] = { ...arr[i], balance: newBalance, _mtime: Date.now() };
+          return arr;
+        }
+        if (typeof raw === 'object') {
+          const copy = { ...raw };
+          if (copy[uid] && typeof copy[uid] === 'object') {
+            copy[uid] = { ...copy[uid], balance: newBalance, _mtime: Date.now() };
+            return copy;
+          }
+          const key = Object.keys(copy).find(k => copy[k] && String(copy[k].id ?? copy[k].uid ?? copy[k].pid ?? '') === uid);
+          if (!key) return;
+          copy[key] = { ...copy[key], balance: newBalance, _mtime: Date.now() };
+          return copy;
+        }
       }, undefined, false);
-      return res.status(409).json({ ok: false, error: 'Admin Firebase users রেকর্ড আপডেট হয়নি; গেম ব্যালেন্স rollback করা হয়েছে', reason: rootFailure || 'root_transaction_not_committed' });
+      gameMirrorUpdated = !!mirrorTx.committed;
+    } catch (mirrorErr) {
+      console.warn('Optional appdata/users mirror failed:', mirrorErr.message);
     }
 
-    const newBalance = rootBalance;
     const id = makeId('adjust');
     await db.ref(`balanceAdjustments/${uid}/${id}`).set({
       id, uid, mode, amount, balanceAfter: newBalance, source: 'admin', createdAt: Date.now()
@@ -380,7 +371,8 @@ app.post('/admin/users/:uid/balance', auth, async (req, res) => {
       message: mode === 'add' ? `${amount} টাকা আপনার Balance-এ যোগ করা হয়েছে।` : `${amount} টাকা আপনার Balance থেকে কাটা হয়েছে।`,
       type: `balance_${mode}`, amount
     });
-    return res.json({ ok: true, uid, balance: newBalance, gameBalance, message: 'Balance সফলভাবে আপডেট হয়েছে' });
+    return res.json({ ok: true, uid, balance: newBalance, gameBalance: newBalance, gameMirrorUpdated,
+      message: 'Balance সফলভাবে আপডেট হয়েছে' });
   } catch (e) {
     console.error('Manual balance update failed:', e);
     return res.status(500).json({ ok: false, error: 'Balance update failed: ' + (e && e.message ? e.message : 'Unknown error') });
