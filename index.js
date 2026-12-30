@@ -153,6 +153,25 @@ async function processRejectedRequest(path, requestId, request) {
 // Health check
 app.get('/', (_req, res) => res.json({ ok: true, service: 'Firebase deposit approval worker + admin API', database: 'connected', version: '3.0.0' }));
 
+
+// Public/admin payment-number settings.
+app.get('/api/public/payment-settings', async (_req, res) => {
+  try { const snap = await db.ref('settings/paymentNumbers').once('value'); const v = snap.val() || {};
+    res.json({ ok: true, wallets: { nagad: safeText(v.nagad, 30), bkash: safeText(v.bkash, 30) } });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.get('/admin/payment-settings', auth, async (_req, res) => {
+  try { const snap = await db.ref('settings/paymentNumbers').once('value'); const v = snap.val() || {};
+    res.json({ ok: true, wallets: { nagad: safeText(v.nagad, 30), bkash: safeText(v.bkash, 30) } });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post('/admin/payment-settings', auth, async (req, res) => {
+  try { const bkash = safeText(req.body.bkash, 30), nagad = safeText(req.body.nagad, 30);
+    if (!bkash || !nagad || !/^[0-9+ -]{8,30}$/.test(bkash) || !/^[0-9+ -]{8,30}$/.test(nagad)) return res.status(400).json({ ok: false, error: 'সঠিক bKash ও Nagad নম্বর দিন' });
+    await db.ref('settings/paymentNumbers').set({ bkash, nagad, updatedAt: Date.now() }); res.json({ ok: true, wallets: { bkash, nagad } });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
 // Admin login
 app.post('/admin/login', (req, res) => {
   const supplied = typeof req.body.password === 'string' ? req.body.password : '';
