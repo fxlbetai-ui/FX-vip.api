@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: firebase-deposit-approval
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: FIREBASE_DATABASE_URL
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: POLL_INTERVAL_MS
+        value: "15000"
