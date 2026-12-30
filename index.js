@@ -307,72 +307,62 @@ app.post('/admin/users/:uid/balance', auth, async (req, res) => {
       return res.status(400).json({ ok: false, error: 'সঠিক Amount এবং Action দিন' });
     }
 
-    // The supplied User JavaScript commits game bets/wins to users/{uid}.
-    // This is the authoritative live game wallet. Do not require appdata/users,
-    // because that node is not used by the supplied game's RTDB balance code.
-    let newBalance = null;
-    let failure = null;
     const userRef = db.ref(`users/${uid}`);
-    const tx = await userRef.transaction(user => {
-      if (!user || typeof user !== 'object' || Array.isArray(user)) { failure = 'user_not_found'; return; }
-      const old = Number(user.balance ?? 0);
-      if (!Number.isFinite(old) || old < 0) { failure = 'invalid_balance'; return; }
-      const next = mode === 'add' ? old + amount : old - amount;
-      if (!Number.isFinite(next) || next < 0) { failure = 'insufficient_balance'; return; }
-      newBalance = Number(next.toFixed(2));
-      failure = null;
-      return { ...user, balance: newBalance, lastAdjusted: Date.now(), lastSeen: Date.now() };
+    const beforeSnap = await userRef.once('value');
+    if (!beforeSnap.exists() || !beforeSnap.val() || typeof beforeSnap.val() !== 'object' || Array.isArray(beforeSnap.val())) {
+      return res.status(404).json({ ok: false, error: `Firebase users/${uid} রেকর্ড পাওয়া যায়নি।` });
+    }
+    const beforeUser = beforeSnap.val();
+    let failureReason = null;
+    let committedBalance = null;
+
+    // Use the verified pre-read record as the initial fallback. Some RTDB
+    // transaction clients invoke the updater with null before server data is
+    // synchronized; aborting on that first callback incorrectly rejects a real user.
+    const tx = await userRef.transaction(current => {
+      const user = current && typeof current === 'object' && !Array.isArray(current)
+        ? current : JSON.parse(JSON.stringify(beforeUser));
+      const oldBalance = Number(user.balance ?? 0);
+      if (!Number.isFinite(oldBalance) || oldBalance < 0) {
+        failureReason = 'invalid_balance';
+        return;
+      }
+      const nextBalance = mode === 'add' ? oldBalance + amount : oldBalance - amount;
+      if (!Number.isFinite(nextBalance) || nextBalance < 0) {
+        failureReason = 'insufficient_balance';
+        return;
+      }
+      user.balance = nextBalance;
+      user.lastAdjusted = Date.now();
+      committedBalance = nextBalance;
+      failureReason = null;
+      return user;
     }, undefined, false);
 
     if (!tx.committed) {
-      const message = failure === 'user_not_found' ? 'Firebase users/' + uid + ' রেকর্ড পাওয়া যায়নি' :
-        failure === 'insufficient_balance' ? 'পর্যাপ্ত Balance নেই' :
-        'Firebase balance transaction সম্পন্ন হয়নি';
-      return res.status(failure === 'insufficient_balance' ? 400 : 409).json({ ok: false, error: message, reason: failure || 'transaction_not_committed' });
+      const reason = failureReason || 'transaction_not_committed';
+      if (reason === 'insufficient_balance') return res.status(400).json({ ok: false, error: 'পর্যাপ্ত Balance নেই', reason });
+      if (reason === 'invalid_balance') return res.status(409).json({ ok: false, error: 'Firebase-এ Balance সঠিক সংখ্যা নয়', reason });
+      return res.status(409).json({ ok: false, error: 'Firebase transaction commit হয়নি। Render Logs পরীক্ষা করুন।', reason });
     }
 
-    // Optional compatibility mirror: update appdata/users only if this UID
-    // already exists there. Missing appdata/users must never block the real wallet.
-    let gameMirrorUpdated = false;
-    try {
-      const appUsersRef = db.ref('appdata/users');
-      const mirrorTx = await appUsersRef.transaction(raw => {
-        if (!raw) return;
-        if (Array.isArray(raw)) {
-          const arr = raw.slice();
-          const i = arr.findIndex(u => u && String(u.id ?? u.uid ?? u.pid ?? '') === uid);
-          if (i < 0) return;
-          arr[i] = { ...arr[i], balance: newBalance, _mtime: Date.now() };
-          return arr;
-        }
-        if (typeof raw === 'object') {
-          const copy = { ...raw };
-          if (copy[uid] && typeof copy[uid] === 'object') {
-            copy[uid] = { ...copy[uid], balance: newBalance, _mtime: Date.now() };
-            return copy;
-          }
-          const key = Object.keys(copy).find(k => copy[k] && String(copy[k].id ?? copy[k].uid ?? copy[k].pid ?? '') === uid);
-          if (!key) return;
-          copy[key] = { ...copy[key], balance: newBalance, _mtime: Date.now() };
-          return copy;
-        }
-      }, undefined, false);
-      gameMirrorUpdated = !!mirrorTx.committed;
-    } catch (mirrorErr) {
-      console.warn('Optional appdata/users mirror failed:', mirrorErr.message);
-    }
-
+    const finalUser = tx.snapshot.val() || {};
+    const newBalance = Number(finalUser.balance ?? committedBalance);
     const id = makeId('adjust');
-    await db.ref(`balanceAdjustments/${uid}/${id}`).set({
-      id, uid, mode, amount, balanceAfter: newBalance, source: 'admin', createdAt: Date.now()
-    });
-    await notify(uid, id, {
-      title: mode === 'add' ? 'Balance Added' : 'Balance Deducted',
-      message: mode === 'add' ? `${amount} টাকা আপনার Balance-এ যোগ করা হয়েছে।` : `${amount} টাকা আপনার Balance থেকে কাটা হয়েছে।`,
-      type: `balance_${mode}`, amount
-    });
-    return res.json({ ok: true, uid, balance: newBalance, gameBalance: newBalance, gameMirrorUpdated,
-      message: 'Balance সফলভাবে আপডেট হয়েছে' });
+    // The balance is already committed. Audit/notification failures must not
+    // misreport the balance transaction itself as failed.
+    try {
+      await db.ref(`balanceAdjustments/${uid}/${id}`).set({ id, uid, mode, amount,
+        balanceAfter: newBalance, createdAt: Date.now(), source: 'admin' });
+      await notify(uid, id, {
+        title: mode === 'add' ? 'Balance Added' : 'Balance Deducted',
+        message: mode === 'add' ? `${amount} টাকা আপনার Balance-এ যোগ করা হয়েছে।` : `${amount} টাকা আপনার Balance থেকে কাটা হয়েছে।`,
+        type: `balance_${mode}`, amount
+      });
+    } catch (logError) {
+      console.error('Balance committed but audit/notification failed:', logError);
+    }
+    return res.json({ ok: true, uid, balance: newBalance, message: 'Balance সফলভাবে আপডেট হয়েছে' });
   } catch (e) {
     console.error('Manual balance update failed:', e);
     return res.status(500).json({ ok: false, error: 'Balance update failed: ' + (e && e.message ? e.message : 'Unknown error') });
