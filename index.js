@@ -10,11 +10,9 @@ app.use(express.json({ limit: '256kb' }));
 const PORT = process.env.PORT || 10000;
 const DB_URL = process.env.FIREBASE_DATABASE_URL;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SESSION_SECRET = process.env.ADMIN_SESSION_SECRET;
-if (!SESSION_SECRET || SESSION_SECRET.length < 32) throw new Error('ADMIN_SESSION_SECRET must be at least 32 characters');
+const SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const sessions = new Map();
-const corsOrigin = process.env.ADMIN_ORIGIN || '*';
 
 if (!DB_URL) throw new Error('Missing FIREBASE_DATABASE_URL');
 if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) throw new Error('Missing FIREBASE_SERVICE_ACCOUNT_JSON');
@@ -34,9 +32,8 @@ admin.initializeApp({
 const db = admin.database();
 
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+  res.setHeader('Access-Control-Allow-Origin', process.env.ADMIN_ORIGIN || '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -81,7 +78,7 @@ function requestEntries(snapshot) {
     // Flat format: depositRequests/{requestId}
     if (value.uid || value.amount !== undefined || value.status) {
       rows.push({ path: `depositRequests/${topKey}`, requestId: value.requestId || value.id || topKey,
-        uid: String(value.uid || value.userId || ''), request: value });
+        uid: value.uid || '', request: value });
       continue;
     }
     // Nested format: depositRequests/{uid}/{requestId}
@@ -89,7 +86,7 @@ function requestEntries(snapshot) {
       if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
       rows.push({ path: `depositRequests/${topKey}/${childKey}`,
         requestId: child.requestId || child.id || childKey,
-        uid: String(child.uid || child.userId || topKey), request: child });
+        uid: child.uid || topKey, request: child });
     }
   }
   return rows;
@@ -98,42 +95,49 @@ function normalizedStatus(status) {
   return String(status || '').trim().toLowerCase();
 }
 async function processApprovedRequest(path, requestId, request) {
-  const uid = String(request.uid || '').trim();
+  const uid = request.uid;
   const amount = Number(request.amount);
-  if (!safeUid(uid) || !Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
+  if (!safeUid(uid) || !Number.isFinite(amount) || amount <= 0) {
     throw new Error('Deposit request has invalid UID or amount');
   }
+
   const userRef = db.ref(`users/${uid}`);
+  let newlyCredited = false;
   const tx = await userRef.transaction(user => {
-    if (!user || typeof user !== 'object') return; // never create a phantom account
+    user = user || {};
     user.processedDeposits = user.processedDeposits || {};
     if (user.processedDeposits[requestId]) return user;
-    user.balance = (Number(user.balance) || 0) + amount;
-    user.total_deposit = (Number(user.total_deposit) || 0) + amount;
+    const current = Number(user.balance || 0);
+    user.balance = current + amount;
+    user.total_deposit = Number(user.total_deposit || 0) + amount;
     user.processedDeposits[requestId] = true;
+    newlyCredited = true;
     return user;
-  }, undefined, false);
-  if (!tx.committed) throw new Error(`Balance update failed: user ${uid} not found or transaction aborted`);
-  const finalUser = tx.snapshot.val() || {};
-  const credited = !!(finalUser.processedDeposits && finalUser.processedDeposits[requestId]);
+  });
+
+  if (!tx.committed) throw new Error('Could not update user balance');
   const record = {
     id: requestId, requestId, uid, amount,
-    method: safeText(request.method || request.gateway, 40),
-    phone: safeText(request.phone || request.wallet, 50),
-    trxId: safeText(request.trxId || request.trx_id, 100),
-    status: 'approved', type: 'deposit',
-    createdAt: Number(request.createdAt) || Date.now(), reviewedAt: Date.now()
+    method: safeText(request.method, 40),
+    phone: safeText(request.phone, 50),
+    trxId: safeText(request.trxId, 100),
+    status: 'approved',
+    type: 'deposit',
+    createdAt: Number(request.createdAt) || Date.now(),
+    reviewedAt: Date.now()
   };
   await db.ref(`transactions/${uid}/deposits/${requestId}`).set(record);
   await db.ref(`transactions/${uid}/${requestId}`).set(record);
-  await db.ref(path).update({ status: 'approved', creditStatus: 'credited', reviewedAt: Date.now(), reviewedBy: 'admin' });
-  if (credited) await notify(uid, `deposit_approved_${requestId}`, {
-    title: 'Deposit Approved', message: `আপনার ${amount} টাকা ডিপোজিট সফলভাবে Approved হয়েছে।`,
-    type: 'deposit_approved', amount, requestId
-  });
-  return { credited, amount, uid, balance: Number(finalUser.balance) || 0 };
+  await db.ref(path).update({ status: 'approved', creditStatus: 'credited', reviewedAt: Date.now() });
+  if (newlyCredited) {
+    await notify(uid, `deposit_approved_${requestId}`, {
+      title: 'Deposit Approved',
+      message: `আপনার ${amount} টাকা ডিপোজিট সফলভাবে Approved হয়েছে।`,
+      type: 'deposit_approved', amount, requestId
+    });
+  }
+  return { credited: newlyCredited, amount, uid };
 }
-
 async function processRejectedRequest(path, requestId, request) {
   const uid = request.uid;
   if (!safeUid(uid)) throw new Error('Deposit request has invalid UID');
@@ -147,7 +151,7 @@ async function processRejectedRequest(path, requestId, request) {
 }
 
 // Health check
-app.get('/', (_req, res) => res.json({ ok: true, service: 'Firebase deposit approval worker + admin API', database: 'connected', version: '3.2.0' }));
+app.get('/', (_req, res) => res.json({ ok: true, service: 'Firebase deposit approval worker + admin API', database: 'connected', version: '3.0.0' }));
 
 // Admin login
 app.post('/admin/login', (req, res) => {
@@ -173,8 +177,8 @@ app.get('/admin/deposits', auth, async (_req, res) => {
     const rows = requestEntries(snap).map(x => ({
       path: x.path, requestId: x.requestId, uid: x.uid,
       amount: Number(x.request.amount) || 0,
-      method: x.request.method || x.request.gateway || '', phone: x.request.phone || x.request.wallet || '',
-      trxId: x.request.trxId || x.request.trx_id || '', status: x.request.status || 'pending',
+      method: x.request.method || '', phone: x.request.phone || '',
+      trxId: x.request.trxId || '', status: x.request.status || 'pending',
       createdAt: Number(x.request.createdAt) || 0
     })).sort((a,b) => b.createdAt - a.createdAt);
     res.json({ ok: true, deposits: rows });
@@ -210,17 +214,6 @@ app.post('/admin/deposits/review', auth, async (req, res) => {
     }
     const result = await processRejectedRequest(path, requestId, request);
     return res.json({ ok: true, message: 'Deposit rejected', result });
-  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
-});
-
-app.get('/admin/diagnostics', auth, async (_req, res) => {
-  try {
-    const [users, deposits] = await Promise.all([
-      db.ref('users').limitToFirst(1).once('value'),
-      db.ref('depositRequests').limitToFirst(5).once('value')
-    ]);
-    res.json({ ok: true, databaseURL: DB_URL, usersRootExists: users.exists(),
-      depositRequestsRootExists: deposits.exists(), sampleDepositKeys: Object.keys(deposits.val() || {}) });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
