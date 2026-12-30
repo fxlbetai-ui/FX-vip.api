@@ -1579,8 +1579,8 @@ var DK_FIXED_GATEWAY_BASE = "https://fx-api-z4ht.onrender.com/";
         rtdbPut("depositRequests/" + requestId, request).then(function () {
           showNotice("ডিপোজিট রিকোয়েস্ট জমা হয়েছে। Admin যাচাই করে ব্যালেন্স যোগ করবেন।", "success", 7000, "deposit");
           replyDeposit(true, "Firebase-এ রিকোয়েস্ট জমা হয়েছে।");
-          // Return to the previous page after showing success for 3 seconds.
-          T(function () { closeGateway(false); gwPending = null; }, 3000);
+          closeGateway(false);
+          gwPending = null;
         }).catch(function (err) {
           delete _gatewayRequestSeen[seenKey];
           var message = err && err.message ? err.message : "connection error";

@@ -29,13 +29,3 @@ Node: 20 বা তার পরের সংস্করণ।
 - Admin_Updated.html-এর API_BASE বর্তমানে https://firebase-deposit-approval.onrender.com।
   Render-এ আপনার service URL আলাদা হলে HTML-এ API_BASE পরিবর্তন করুন।
 - কোডের syntax check সফল হয়েছে; বাস্তব Render/Firebase login, deposit এবং message delivery পরীক্ষা করতে deploy করা server ও Firebase credentials দরকার।
-
-
-নতুন Payment Number সেটিং:
-- Admin Panel → Payment Numbers থেকে bKash ও Nagad নম্বর পরিবর্তন করুন।
-- নম্বর Firebase-এর settings/paymentNumbers-এ সংরক্ষিত থাকবে।
-- N.html / B.html-এ বাস্তব নম্বর hardcode রাখা নেই; API থেকে নম্বর লোড হবে।
-- ডিপোজিট রিকোয়েস্ট Firebase depositRequests-এ pending হবে।
-- Admin approve করলে users/{uid}/balance-এ একবারই টাকা যোগ হবে।
-- রিকোয়েস্ট সফলভাবে জমা হলে ৩ সেকেন্ড পর পেমেন্ট ফ্রেম বন্ধ হয়ে আগের পেজে ফিরবে।
-- নতুন API endpoint চালু করতে Render-এ আপডেট করা index.js deploy করতে হবে।
