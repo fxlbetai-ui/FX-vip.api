@@ -153,6 +153,56 @@ async function processRejectedRequest(path, requestId, request) {
 // Health check
 app.get('/', (_req, res) => res.json({ ok: true, service: 'Firebase deposit approval worker + admin API', database: 'connected', version: '3.0.0' }));
 
+
+// Public payment numbers: read-only endpoint used by the payment pages.
+const DEFAULT_PAYMENT_SETTINGS = {
+  bkash: '01300755466',
+  nagad: '01300755466'
+};
+function cleanPaymentSettings(value) {
+  value = value && typeof value === 'object' ? value : {};
+  const cleanNumber = (v, fallback) => {
+    const n = safeText(v, 32).replace(/[^\d+ -]/g, '').trim();
+    return n || fallback;
+  };
+  return {
+    bkash: cleanNumber(value.bkash, DEFAULT_PAYMENT_SETTINGS.bkash),
+    nagad: cleanNumber(value.nagad, DEFAULT_PAYMENT_SETTINGS.nagad)
+  };
+}
+app.get('/payment-settings', async (_req, res) => {
+  try {
+    const snap = await db.ref('paymentSettings').once('value');
+    const saved = snap.val() || {};
+    const wallets = cleanPaymentSettings(saved);
+    res.json({ ok: true, wallets });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: 'Payment settings unavailable' });
+  }
+});
+app.get('/admin/payment-settings', auth, async (_req, res) => {
+  try {
+    const snap = await db.ref('paymentSettings').once('value');
+    res.json({ ok: true, wallets: cleanPaymentSettings(snap.val() || {}) });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+app.put('/admin/payment-settings', auth, async (req, res) => {
+  try {
+    const bkash = safeText(req.body.bkash, 32).replace(/[^\d+ -]/g, '').trim();
+    const nagad = safeText(req.body.nagad, 32).replace(/[^\d+ -]/g, '').trim();
+    if (!bkash || !nagad || bkash.length < 8 || nagad.length < 8) {
+      return res.status(400).json({ ok: false, error: 'সঠিক bKash ও Nagad নম্বর লিখুন' });
+    }
+    const wallets = { bkash, nagad, updatedAt: Date.now() };
+    await db.ref('paymentSettings').update(wallets);
+    res.json({ ok: true, wallets: { bkash, nagad } });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 // Admin login
 app.post('/admin/login', (req, res) => {
   const supplied = typeof req.body.password === 'string' ? req.body.password : '';
