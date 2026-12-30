@@ -217,6 +217,35 @@ app.post('/admin/deposits/review', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
+// Recent registrations (last 3 hours) and currently active users.
+// Active means lastSeen within the previous 5 minutes and not explicitly blocked.
+app.get('/admin/users/recent', auth, async (_req, res) => {
+  try {
+    const now = Date.now();
+    const threeHoursAgo = now - 3 * 60 * 60 * 1000;
+    const activeSince = now - 5 * 60 * 1000;
+    const snap = await db.ref('users').once('value');
+    const users = snap.val() || {};
+    const rows = Object.entries(users).map(([uid, value]) => {
+      const u = value && typeof value === 'object' ? value : {};
+      return {
+        uid,
+        balance: Number(u.balance) || 0,
+        createdAt: Number(u.createdAt) || 0,
+        lastSeen: Number(u.lastSeen) || 0,
+        status: String(u.status || 'active'),
+        name: safeText(u.name || u.username || '', 100)
+      };
+    });
+    const newUsers = rows.filter(u => u.createdAt >= threeHoursAgo && u.createdAt <= now)
+      .sort((a,b) => b.createdAt - a.createdAt);
+    const activeUsers = rows.filter(u => u.lastSeen >= activeSince && u.lastSeen <= now &&
+      !['blocked','disabled','banned'].includes(u.status.toLowerCase()))
+      .sort((a,b) => b.lastSeen - a.lastSeen);
+    res.json({ ok: true, now, activeWindowMinutes: 5, newUsers, activeUsers });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
 app.get('/admin/users/:uid', auth, async (req, res) => {
   try {
     const uid = req.params.uid;
