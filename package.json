@@ -1,8 +1,8 @@
 {
-  "name": "firebase-deposit-approval-worker",
-  "version": "3.0.0",
+  "name": "firebase-admin-control-panel",
+  "version": "3.1.0",
   "private": true,
-  "description": "Firebase deposit approval worker and protected admin API",
+  "description": "Firebase admin API with UID balance tools and recent/active user lists",
   "main": "index.js",
   "scripts": { "start": "node index.js" },
   "engines": { "node": ">=20" },
