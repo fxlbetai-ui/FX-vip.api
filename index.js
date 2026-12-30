@@ -302,26 +302,26 @@ app.post('/admin/users/:uid/balance', auth, async (req, res) => {
     const uid = String(req.params.uid || '').trim();
     const amount = Number(req.body.amount);
     const mode = safeText(req.body.mode, 10).toLowerCase();
-
-    if (!safeUid(uid)) {
-      return res.status(400).json({ ok: false, error: 'Invalid UID' });
-    }
+    if (!safeUid(uid)) return res.status(400).json({ ok: false, error: 'Invalid UID' });
     if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000 || !['add', 'deduct'].includes(mode)) {
       return res.status(400).json({ ok: false, error: 'সঠিক Amount এবং Action দিন' });
     }
 
     const userRef = db.ref(`users/${uid}`);
-    const before = await userRef.once('value');
-    if (!before.exists() || !before.val() || typeof before.val() !== 'object') {
-      return res.status(404).json({ ok: false, error: `Firebase users/${uid} রেকর্ড পাওয়া যায়নি। Render-এর Firebase project/database URL পরীক্ষা করুন।` });
+    const beforeSnap = await userRef.once('value');
+    if (!beforeSnap.exists() || !beforeSnap.val() || typeof beforeSnap.val() !== 'object' || Array.isArray(beforeSnap.val())) {
+      return res.status(404).json({ ok: false, error: `Firebase users/${uid} রেকর্ড পাওয়া যায়নি।` });
     }
-
+    const beforeUser = beforeSnap.val();
     let failureReason = null;
-    const tx = await userRef.transaction(user => {
-      if (!user || typeof user !== 'object' || Array.isArray(user)) {
-        failureReason = 'missing_user';
-        return;
-      }
+    let committedBalance = null;
+
+    // Use the verified pre-read record as the initial fallback. Some RTDB
+    // transaction clients invoke the updater with null before server data is
+    // synchronized; aborting on that first callback incorrectly rejects a real user.
+    const tx = await userRef.transaction(current => {
+      const user = current && typeof current === 'object' && !Array.isArray(current)
+        ? current : JSON.parse(JSON.stringify(beforeUser));
       const oldBalance = Number(user.balance ?? 0);
       if (!Number.isFinite(oldBalance) || oldBalance < 0) {
         failureReason = 'invalid_balance';
@@ -332,37 +332,36 @@ app.post('/admin/users/:uid/balance', auth, async (req, res) => {
         failureReason = 'insufficient_balance';
         return;
       }
-      failureReason = null;
       user.balance = nextBalance;
       user.lastAdjusted = Date.now();
+      committedBalance = nextBalance;
+      failureReason = null;
       return user;
     }, undefined, false);
 
     if (!tx.committed) {
-      if (failureReason === 'insufficient_balance') {
-        return res.status(400).json({ ok: false, error: 'পর্যাপ্ত Balance নেই', reason: failureReason });
-      }
-      if (failureReason === 'invalid_balance') {
-        return res.status(409).json({ ok: false, error: 'Firebase-এ User-এর Balance সঠিক সংখ্যা নয়', reason: failureReason });
-      }
-      return res.status(409).json({ ok: false, error: 'Balance transaction সম্পন্ন হয়নি। Firebase project ও user record পরীক্ষা করুন।', reason: failureReason || 'transaction_not_committed' });
+      const reason = failureReason || 'transaction_not_committed';
+      if (reason === 'insufficient_balance') return res.status(400).json({ ok: false, error: 'পর্যাপ্ত Balance নেই', reason });
+      if (reason === 'invalid_balance') return res.status(409).json({ ok: false, error: 'Firebase-এ Balance সঠিক সংখ্যা নয়', reason });
+      return res.status(409).json({ ok: false, error: 'Firebase transaction commit হয়নি। Render Logs পরীক্ষা করুন।', reason });
     }
 
-    const committedUser = tx.snapshot.val() || {};
-    const newBalance = Number(committedUser.balance);
+    const finalUser = tx.snapshot.val() || {};
+    const newBalance = Number(finalUser.balance ?? committedBalance);
     const id = makeId('adjust');
-    await db.ref(`balanceAdjustments/${uid}/${id}`).set({
-      id, uid, mode, amount, balanceAfter: newBalance,
-      createdAt: Date.now(), source: 'admin'
-    });
-    await notify(uid, id, {
-      title: mode === 'add' ? 'Balance Added' : 'Balance Deducted',
-      message: mode === 'add'
-        ? `${amount} টাকা আপনার Balance-এ যোগ করা হয়েছে।`
-        : `${amount} টাকা আপনার Balance থেকে কাটা হয়েছে।`,
-      type: `balance_${mode}`, amount
-    });
-
+    // The balance is already committed. Audit/notification failures must not
+    // misreport the balance transaction itself as failed.
+    try {
+      await db.ref(`balanceAdjustments/${uid}/${id}`).set({ id, uid, mode, amount,
+        balanceAfter: newBalance, createdAt: Date.now(), source: 'admin' });
+      await notify(uid, id, {
+        title: mode === 'add' ? 'Balance Added' : 'Balance Deducted',
+        message: mode === 'add' ? `${amount} টাকা আপনার Balance-এ যোগ করা হয়েছে।` : `${amount} টাকা আপনার Balance থেকে কাটা হয়েছে।`,
+        type: `balance_${mode}`, amount
+      });
+    } catch (logError) {
+      console.error('Balance committed but audit/notification failed:', logError);
+    }
     return res.json({ ok: true, uid, balance: newBalance, message: 'Balance সফলভাবে আপডেট হয়েছে' });
   } catch (e) {
     console.error('Manual balance update failed:', e);
