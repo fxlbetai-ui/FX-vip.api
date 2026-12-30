@@ -41,9 +41,12 @@ admin.initializeApp({
 const db = admin.database();
 
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', process.env.ADMIN_ORIGIN || '*');
+  // This API uses Bearer tokens, not cookie credentials; wildcard origin is
+  // valid and avoids a stale ADMIN_ORIGIN setting breaking browser preflight.
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Max-Age', '86400');
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
