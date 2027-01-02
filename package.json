@@ -1,14 +1,13 @@
 {
-  "name": "firebase-deposit-approval-worker",
-  "version": "3.0.0",
+  "name": "aviator-firebase-admin-api",
+  "version": "4.1.0",
   "private": true,
-  "description": "Firebase deposit approval worker and protected admin API",
+  "description": "Firebase-backed admin API for deposit and withdrawal review",
   "main": "index.js",
   "scripts": { "start": "node index.js" },
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=18" },
   "dependencies": {
     "express": "^4.21.2",
     "firebase-admin": "^13.0.2"
   }
 }
-
